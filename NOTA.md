@@ -17,7 +17,7 @@ Pelanggan: daftar sendiri di halaman Register.
 
 ## Modul
 1. Admin Panel (Admin sahaja)   : /Admin
-   - Tab Reports: mingguan, bulanan, julat bulan (cth Jan-Jun), tarikh tersuai
+   - Tab Reports: mingguan, bulanan, julat bulan (cth Jan-Jun), tarikh tersuai, eksport tempahan ke Excel
    - Tab Manage Rooms: tambah bilik, edit maklumat bilik
 2. Booking Management (Staf/Admin): /BookingManagement
    - Cari & tapis ikut nama, status, julat tarikh check-in, hari tertentu

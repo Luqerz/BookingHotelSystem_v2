@@ -1,6 +1,7 @@
 using BookingHotelSystem.Data;
 using BookingHotelSystem.Filters;
 using BookingHotelSystem.Models;
+using ClosedXML.Excel;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -45,73 +46,14 @@ namespace BookingHotelSystem.Controllers
             vm.FromDate = fromDate ?? vm.FromDate;
             vm.ToDate = toDate ?? vm.ToDate;
 
-            if (vm.Year < 2000 || vm.Year > 2100 ||
-                vm.Month < 1 || vm.Month > 12 ||
-                vm.FromMonth < 1 || vm.FromMonth > 12 ||
-                vm.ToMonth < 1 || vm.ToMonth > 12)
+            if (!TryGetReportPeriod(vm, out var start, out var end, out var title, out var error))
             {
-                vm.Error = "Please enter a valid year and month.";
+                vm.Error = error;
                 return View(vm);
             }
 
-            // 1. Tentukan tarikh mula dan tarikh tamat (tamat = hari selepas hari terakhir)
-            DateTime start, end;
-            string title;
-
-            switch (vm.Type)
-            {
-                case "weekly":
-                    // Mingguan: Isnin hingga Ahad bagi minggu yang mengandungi tarikh dipilih
-                    int diff = ((int)vm.Date.DayOfWeek + 6) % 7; // Isnin = 0
-                    start = vm.Date.Date.AddDays(-diff);
-                    end = start.AddDays(7);
-                    title = $"Weekly Report ({start:dd MMM yyyy} - {end.AddDays(-1):dd MMM yyyy})";
-                    break;
-
-                case "monthly":
-                    start = new DateTime(vm.Year, vm.Month, 1);
-                    end = start.AddMonths(1);
-                    title = $"Monthly Report ({start:MMMM yyyy})";
-                    break;
-
-                case "range":
-                    // Julat bulan, contoh: Januari hingga Jun
-                    if (vm.ToMonth < vm.FromMonth)
-                    {
-                        vm.Error = "'To month' must be the same as or after 'From month'.";
-                        return View(vm);
-                    }
-                    start = new DateTime(vm.Year, vm.FromMonth, 1);
-                    end = new DateTime(vm.Year, vm.ToMonth, 1).AddMonths(1);
-                    title = $"Report {start:MMMM} - {end.AddDays(-1):MMMM yyyy}";
-                    break;
-
-                case "custom":
-                    if (vm.ToDate.Date < vm.FromDate.Date)
-                    {
-                        vm.Error = "'To date' must be the same as or after 'From date'.";
-                        return View(vm);
-                    }
-                    start = vm.FromDate.Date;
-                    end = vm.ToDate.Date.AddDays(1);
-                    title = $"Report ({start:dd MMM yyyy} - {end.AddDays(-1):dd MMM yyyy})";
-                    break;
-
-                default:
-                    vm.Error = "Please choose a report type.";
-                    return View(vm);
-            }
-
-            // 2. Ambil tempahan dalam tempoh tu
             bool byCheckIn = vm.Basis == "checkin";
-            var query = _context.Bookings.Include(b => b.Room).Include(b => b.User).AsQueryable();
-
-            if (byCheckIn)
-                query = query.Where(b => b.CheckInDate >= start && b.CheckInDate < end);
-            else
-                query = query.Where(b => b.CreatedAt >= start && b.CreatedAt < end);
-
-            var list = await query.OrderBy(b => b.Id).ToListAsync();
+            var list = await GetBookings(start, end, byCheckIn).ToListAsync();
 
             // 3. Kira jumlah
             var report = new ReportResult
@@ -152,6 +94,152 @@ namespace BookingHotelSystem.Controllers
 
             vm.Report = report;
             return View(vm);
+        }
+
+        public async Task<IActionResult> ExportBookings(
+            string? type, string? basis,
+            DateTime? date, int? year, int? month, int? fromMonth, int? toMonth,
+            DateTime? fromDate, DateTime? toDate)
+        {
+            var vm = new AdminPanelViewModel
+            {
+                Type = type ?? string.Empty,
+                Basis = basis == "checkin" ? "checkin" : "created",
+                Date = date ?? DateTime.Today,
+                Year = year ?? DateTime.Today.Year,
+                Month = month ?? DateTime.Today.Month,
+                FromMonth = fromMonth ?? 1,
+                ToMonth = toMonth ?? DateTime.Today.Month,
+                FromDate = fromDate ?? new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1),
+                ToDate = toDate ?? DateTime.Today
+            };
+
+            if (!TryGetReportPeriod(vm, out var start, out var end, out var title, out var error))
+                return BadRequest(error);
+
+            var bookings = await GetBookings(start, end, vm.Basis == "checkin").ToListAsync();
+            using var workbook = new XLWorkbook();
+            var sheet = workbook.Worksheets.Add("Bookings");
+
+            sheet.Cell(1, 1).Value = title;
+            sheet.Cell(2, 1).Value = $"Filtered by: {(vm.Basis == "checkin" ? "Check-in date" : "Booking date")}";
+
+            string[] headers =
+            {
+                "Booking ID", "Booking date", "Guest", "Room",
+                "Check-in", "Check-out", "Total (RM)", "Status"
+            };
+            for (var column = 0; column < headers.Length; column++)
+                sheet.Cell(4, column + 1).Value = headers[column];
+
+            for (var index = 0; index < bookings.Count; index++)
+            {
+                var booking = bookings[index];
+                var row = index + 5;
+                sheet.Cell(row, 1).Value = booking.Id;
+                sheet.Cell(row, 2).Value = booking.CreatedAt;
+                sheet.Cell(row, 3).Value = booking.User?.Name ?? string.Empty;
+                sheet.Cell(row, 4).Value = booking.Room?.RoomNumber ?? string.Empty;
+                sheet.Cell(row, 5).Value = booking.CheckInDate;
+                sheet.Cell(row, 6).Value = booking.CheckOutDate;
+                sheet.Cell(row, 7).Value = booking.TotalPrice;
+                sheet.Cell(row, 8).Value = booking.Status;
+            }
+
+            var lastRow = Math.Max(4, bookings.Count + 4);
+            var header = sheet.Range(4, 1, 4, headers.Length);
+            header.Style.Font.Bold = true;
+            header.Style.Fill.BackgroundColor = XLColor.LightGray;
+            if (bookings.Count > 0)
+            {
+                sheet.Range(5, 2, lastRow, 2).Style.DateFormat.Format = "dd mmm yyyy";
+                sheet.Range(5, 5, lastRow, 6).Style.DateFormat.Format = "dd mmm yyyy";
+                sheet.Range(5, 7, lastRow, 7).Style.NumberFormat.Format = "#,##0.00";
+            }
+            sheet.Range(4, 1, lastRow, headers.Length).SetAutoFilter();
+            sheet.SheetView.FreezeRows(4);
+            sheet.Columns(1, headers.Length).AdjustToContents();
+
+            using var stream = new MemoryStream();
+            workbook.SaveAs(stream);
+            var fileName = $"bookings-report-{start:yyyy-MM-dd}-to-{end.AddDays(-1):yyyy-MM-dd}.xlsx";
+            return File(
+                stream.ToArray(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                fileName);
+        }
+
+        private IQueryable<Booking> GetBookings(DateTime start, DateTime end, bool byCheckIn)
+        {
+            var query = _context.Bookings.Include(b => b.Room).Include(b => b.User).AsQueryable();
+            return (byCheckIn
+                    ? query.Where(b => b.CheckInDate >= start && b.CheckInDate < end)
+                    : query.Where(b => b.CreatedAt >= start && b.CreatedAt < end))
+                .OrderBy(b => b.Id);
+        }
+
+        private static bool TryGetReportPeriod(
+            AdminPanelViewModel vm,
+            out DateTime start,
+            out DateTime end,
+            out string title,
+            out string? error)
+        {
+            start = default;
+            end = default;
+            title = string.Empty;
+            error = null;
+
+            if (vm.Year < 2000 || vm.Year > 2100 ||
+                vm.Month < 1 || vm.Month > 12 ||
+                vm.FromMonth < 1 || vm.FromMonth > 12 ||
+                vm.ToMonth < 1 || vm.ToMonth > 12)
+            {
+                error = "Please enter a valid year and month.";
+                return false;
+            }
+
+            switch (vm.Type)
+            {
+                case "weekly":
+                    int diff = ((int)vm.Date.DayOfWeek + 6) % 7;
+                    start = vm.Date.Date.AddDays(-diff);
+                    end = start.AddDays(7);
+                    title = $"Weekly Report ({start:dd MMM yyyy} - {end.AddDays(-1):dd MMM yyyy})";
+                    return true;
+
+                case "monthly":
+                    start = new DateTime(vm.Year, vm.Month, 1);
+                    end = start.AddMonths(1);
+                    title = $"Monthly Report ({start:MMMM yyyy})";
+                    return true;
+
+                case "range":
+                    if (vm.ToMonth < vm.FromMonth)
+                    {
+                        error = "'To month' must be the same as or after 'From month'.";
+                        return false;
+                    }
+                    start = new DateTime(vm.Year, vm.FromMonth, 1);
+                    end = new DateTime(vm.Year, vm.ToMonth, 1).AddMonths(1);
+                    title = $"Report {start:MMMM} - {end.AddDays(-1):MMMM yyyy}";
+                    return true;
+
+                case "custom":
+                    if (vm.ToDate.Date < vm.FromDate.Date)
+                    {
+                        error = "'To date' must be the same as or after 'From date'.";
+                        return false;
+                    }
+                    start = vm.FromDate.Date;
+                    end = vm.ToDate.Date.AddDays(1);
+                    title = $"Report ({start:dd MMM yyyy} - {end.AddDays(-1):dd MMM yyyy})";
+                    return true;
+
+                default:
+                    error = "Please choose a report type.";
+                    return false;
+            }
         }
 
         // ---------- Tambah bilik baru ----------

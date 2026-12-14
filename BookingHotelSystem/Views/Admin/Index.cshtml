@@ -114,7 +114,20 @@
                     <h3 class="mb-0">@report.Title</h3>
                     <div class="text-muted">Filtered by: @report.BasisLabel &middot; Generated @DateTime.Now.ToString("dd MMM yyyy, hh:mm tt")</div>
                 </div>
-                <button class="btn btn-outline-primary d-print-none" onclick="window.print()">🖨️ Print</button>
+                <div class="d-flex gap-2 d-print-none">
+                    <a class="btn btn-success"
+                       asp-action="ExportBookings"
+                       asp-route-type="@Model.Type"
+                       asp-route-basis="@Model.Basis"
+                       asp-route-date="@Model.Date.ToString("yyyy-MM-dd")"
+                       asp-route-year="@Model.Year"
+                       asp-route-month="@Model.Month"
+                       asp-route-fromMonth="@Model.FromMonth"
+                       asp-route-toMonth="@Model.ToMonth"
+                       asp-route-fromDate="@Model.FromDate.ToString("yyyy-MM-dd")"
+                       asp-route-toDate="@Model.ToDate.ToString("yyyy-MM-dd")">Export to Excel</a>
+                    <button class="btn btn-outline-primary" onclick="window.print()">🖨️ Print</button>
+                </div>
             </div>
 
             <div class="row g-3 mb-4 text-center">

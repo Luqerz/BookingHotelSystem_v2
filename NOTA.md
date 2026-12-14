@@ -35,3 +35,6 @@ Pending -> Paid -> Checked-In -> Checked-Out   (atau Cancelled sebelum check-in)
 ## Reset database
 Tutup aplikasi, padam `hotel.db`, jalankan semula.
 Buat begini juga kalau awak ubah Model (tambah column dsb).
+
+## Running 
+just run dotnet run --project .\BookingHotelSystem\BookingHotelSystem.csproj in powershell and enter http://localhost:5115 in your browser

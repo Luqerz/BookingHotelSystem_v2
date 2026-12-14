@@ -177,7 +177,39 @@
                 </table>
             </div>
 
-            <h5>Booking details</h5>
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                <h5 class="mb-0">Booking details</h5>
+                <div class="d-flex flex-wrap gap-2 d-print-none">
+                    <form asp-action="GenerateDemoBookings" method="post" class="d-inline">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="type" value="@Model.Type" />
+                        <input type="hidden" name="basis" value="@Model.Basis" />
+                        <input type="hidden" name="date" value="@Model.Date.ToString("yyyy-MM-dd")" />
+                        <input type="hidden" name="year" value="@Model.Year" />
+                        <input type="hidden" name="month" value="@Model.Month" />
+                        <input type="hidden" name="fromMonth" value="@Model.FromMonth" />
+                        <input type="hidden" name="toMonth" value="@Model.ToMonth" />
+                        <input type="hidden" name="fromDate" value="@Model.FromDate.ToString("yyyy-MM-dd")" />
+                        <input type="hidden" name="toDate" value="@Model.ToDate.ToString("yyyy-MM-dd")" />
+                        <button class="btn btn-sm btn-outline-success">Generate 20 demo bookings</button>
+                    </form>
+                    <form asp-action="ClearDemoBookings" method="post" class="d-inline"
+                          onsubmit="return confirm('Remove the generated demo bookings? Real bookings will not be changed.')">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="type" value="@Model.Type" />
+                        <input type="hidden" name="basis" value="@Model.Basis" />
+                        <input type="hidden" name="date" value="@Model.Date.ToString("yyyy-MM-dd")" />
+                        <input type="hidden" name="year" value="@Model.Year" />
+                        <input type="hidden" name="month" value="@Model.Month" />
+                        <input type="hidden" name="fromMonth" value="@Model.FromMonth" />
+                        <input type="hidden" name="toMonth" value="@Model.ToMonth" />
+                        <input type="hidden" name="fromDate" value="@Model.FromDate.ToString("yyyy-MM-dd")" />
+                        <input type="hidden" name="toDate" value="@Model.ToDate.ToString("yyyy-MM-dd")" />
+                        <button class="btn btn-sm btn-outline-danger">Clear demo bookings</button>
+                    </form>
+                </div>
+            </div>
+            <p class="form-text mb-2">Demo bookings are clearly labeled and kept separate from customer accounts. Generating again replaces only the demo bookings.</p>
             <div class="card shadow-sm">
                 <div class="table-responsive">
                 <table class="table table-sm mb-0">

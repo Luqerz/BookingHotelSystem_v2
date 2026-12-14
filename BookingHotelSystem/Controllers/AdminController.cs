@@ -1,5 +1,6 @@
 using BookingHotelSystem.Data;
 using BookingHotelSystem.Filters;
+using BookingHotelSystem.Helpers;
 using BookingHotelSystem.Models;
 using ClosedXML.Excel;
 using Microsoft.AspNetCore.Mvc;
@@ -13,6 +14,9 @@ namespace BookingHotelSystem.Controllers
     [AdminOnly]
     public class AdminController : Controller
     {
+        private const int DemoBookingCount = 20;
+        private const string DemoUserEmail = "report-demo-data@hotel.local";
+        private const string DemoUserName = "DEMO DATA - Guest";
         private readonly ApplicationDbContext _context;
 
         public AdminController(ApplicationDbContext context)
@@ -167,6 +171,171 @@ namespace BookingHotelSystem.Controllers
                 stream.ToArray(),
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 fileName);
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> GenerateDemoBookings(
+            string? type, string? basis,
+            DateTime? date, int? year, int? month, int? fromMonth, int? toMonth,
+            DateTime? fromDate, DateTime? toDate)
+        {
+            var vm = CreateReportViewModel(type, basis, date, year, month, fromMonth, toMonth, fromDate, toDate);
+            if (!TryGetReportPeriod(vm, out var start, out var end, out _, out var error))
+            {
+                TempData["Error"] = error;
+                return RedirectToReport(vm);
+            }
+
+            var rooms = await _context.Rooms.OrderBy(r => r.RoomNumber).ToListAsync();
+            if (rooms.Count == 0)
+            {
+                TempData["Error"] = "Add at least one room before generating demo bookings.";
+                return RedirectToReport(vm);
+            }
+
+            var demoUser = await _context.Users.SingleOrDefaultAsync(u => u.Email == DemoUserEmail);
+            if (demoUser != null && (demoUser.Name != DemoUserName || demoUser.Role != "User"))
+            {
+                TempData["Error"] = "The reserved demo account already exists with different details. No bookings were changed.";
+                return RedirectToReport(vm);
+            }
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            if (demoUser == null)
+            {
+                demoUser = new User
+                {
+                    Name = DemoUserName,
+                    Email = DemoUserEmail,
+                    PasswordHash = PasswordHelper.Hash(Guid.NewGuid().ToString("N")),
+                    Role = "User"
+                };
+                _context.Users.Add(demoUser);
+                await _context.SaveChangesAsync();
+            }
+
+            var previousBookingIds = await _context.Bookings
+                .Where(b => b.UserId == demoUser.Id)
+                .Select(b => b.Id)
+                .ToListAsync();
+            if (previousBookingIds.Count > 0)
+            {
+                var previousRequests = await _context.RoomServiceRequests
+                    .Where(r => previousBookingIds.Contains(r.BookingId))
+                    .ToListAsync();
+                _context.RoomServiceRequests.RemoveRange(previousRequests);
+
+                var previousBookings = await _context.Bookings
+                    .Where(b => previousBookingIds.Contains(b.Id))
+                    .ToListAsync();
+                _context.Bookings.RemoveRange(previousBookings);
+            }
+
+            var lastDateOffset = Math.Max(0, (end.Date - start.Date).Days - 1);
+            var statuses = new[]
+            {
+                BookingStatus.Pending,
+                BookingStatus.Paid,
+                BookingStatus.CheckedIn,
+                BookingStatus.CheckedOut,
+                BookingStatus.Cancelled
+            };
+
+            for (var index = 0; index < DemoBookingCount; index++)
+            {
+                var bookingDate = start.Date.AddDays(lastDateOffset * index / (DemoBookingCount - 1));
+                var room = rooms[index % rooms.Count];
+                var nights = index % 5 + 1;
+                _context.Bookings.Add(new Booking
+                {
+                    UserId = demoUser.Id,
+                    RoomId = room.Id,
+                    CreatedAt = bookingDate.AddHours(9).AddMinutes(index),
+                    CheckInDate = bookingDate,
+                    CheckOutDate = bookingDate.AddDays(nights),
+                    TotalPrice = room.Price * nights,
+                    Status = statuses[index % statuses.Length]
+                });
+            }
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            TempData["Success"] = $"Generated {DemoBookingCount} demo bookings for {start:dd MMM yyyy} to {end.AddDays(-1):dd MMM yyyy}.";
+            return RedirectToReport(vm);
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> ClearDemoBookings(
+            string? type, string? basis,
+            DateTime? date, int? year, int? month, int? fromMonth, int? toMonth,
+            DateTime? fromDate, DateTime? toDate)
+        {
+            var vm = CreateReportViewModel(type, basis, date, year, month, fromMonth, toMonth, fromDate, toDate);
+            var demoUser = await _context.Users.SingleOrDefaultAsync(u => u.Email == DemoUserEmail);
+
+            if (demoUser != null && (demoUser.Name != DemoUserName || demoUser.Role != "User"))
+            {
+                TempData["Error"] = "The reserved demo account has different details. No data was removed.";
+                return RedirectToReport(vm);
+            }
+
+            if (demoUser == null)
+            {
+                TempData["Success"] = "There is no demo data to clear.";
+                return RedirectToReport(vm);
+            }
+
+            var demoBookings = await _context.Bookings.Where(b => b.UserId == demoUser.Id).ToListAsync();
+            var demoBookingIds = demoBookings.Select(b => b.Id).ToList();
+            var demoRequests = await _context.RoomServiceRequests
+                .Where(r => demoBookingIds.Contains(r.BookingId))
+                .ToListAsync();
+
+            _context.RoomServiceRequests.RemoveRange(demoRequests);
+            _context.Bookings.RemoveRange(demoBookings);
+            _context.Users.Remove(demoUser);
+            await _context.SaveChangesAsync();
+
+            TempData["Success"] = "Demo bookings cleared.";
+            return RedirectToReport(vm);
+        }
+
+        private static AdminPanelViewModel CreateReportViewModel(
+            string? type, string? basis,
+            DateTime? date, int? year, int? month, int? fromMonth, int? toMonth,
+            DateTime? fromDate, DateTime? toDate)
+        {
+            return new AdminPanelViewModel
+            {
+                Type = type ?? string.Empty,
+                Basis = basis == "checkin" ? "checkin" : "created",
+                Date = date ?? DateTime.Today,
+                Year = year ?? DateTime.Today.Year,
+                Month = month ?? DateTime.Today.Month,
+                FromMonth = fromMonth ?? 1,
+                ToMonth = toMonth ?? DateTime.Today.Month,
+                FromDate = fromDate ?? new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1),
+                ToDate = toDate ?? DateTime.Today
+            };
+        }
+
+        private IActionResult RedirectToReport(AdminPanelViewModel vm)
+        {
+            return RedirectToAction(nameof(Index), new
+            {
+                type = vm.Type,
+                basis = vm.Basis,
+                date = vm.Date,
+                year = vm.Year,
+                month = vm.Month,
+                fromMonth = vm.FromMonth,
+                toMonth = vm.ToMonth,
+                fromDate = vm.FromDate,
+                toDate = vm.ToDate
+            });
         }
 
         private IQueryable<Booking> GetBookings(DateTime start, DateTime end, bool byCheckIn)
